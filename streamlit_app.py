@@ -149,3 +149,97 @@ for i, country in enumerate(selected_countries):
             delta=growth,
             delta_color=delta_color
         )
+# streamlit_app.py (versión ligera móvil)
+import os
+import requests
+import pandas as pd
+import streamlit as st
+from datetime import date
+
+# Configuración
+st.set_page_config(page_title="Goles por Minuto", page_icon="⚽", layout="centered")
+API_KEY = os.getenv("API_FOOTBALL_KEY", "")
+BASE = "https://v3.football.api-sports.io"
+HEADERS = {"x-apisports-key": API_KEY}
+
+LEAGUES = {
+    "Primera División (CHI)": 71,
+    "Premier League (ENG)": 39,
+    "La Liga (ESP)": 140,
+    "Serie A (ITA)": 135,
+    "Bundesliga (GER)": 78,
+    "Ligue 1 (FRA)": 61
+}
+
+# Funciones
+def get_fixtures(league_id, the_date, season):
+    url = f"{BASE}/fixtures"
+    params = {"league": league_id, "date": the_date, "season": season}
+    r = requests.get(url, headers=HEADERS, params=params, timeout=20)
+    return r.json().get("response", [])
+
+def get_events(fixture_id):
+    url = f"{BASE}/fixtures/events"
+    params = {"fixture": fixture_id}
+    r = requests.get(url, headers=HEADERS, params=params, timeout=20)
+    data = r.json().get("response", [])
+    return [
+        {
+            "minuto": ev["time"]["elapsed"],
+            "equipo": ev["team"]["name"],
+            "jugador": ev["player"]["name"],
+            "tipo": ev["detail"]
+        }
+        for ev in data if ev.get("type") == "Goal"
+    ]
+
+# UI
+st.title("⚽ Análisis de Goles por Minuto")
+if not API_KEY:
+    st.error("Falta la API Key. Configúrala en Streamlit Cloud (Secrets).")
+    st.stop()
+
+col1, col2 = st.columns(2)
+with col1:
+    liga = st.selectbox("Liga", list(LEAGUES.keys()))
+with col2:
+    fecha = st.date_input("Fecha", value=date.today())
+
+temporada = st.number_input("Temporada", value=fecha.year, step=1)
+
+if st.button("Analizar"):
+    with st.spinner("Cargando datos..."):
+        fixtures = get_fixtures(LEAGUES[liga], fecha.strftime("%Y-%m-%d"), temporada)
+
+        if not fixtures:
+            st.warning("No hay partidos para esa fecha.")
+            st.stop()
+
+        goles_totales = []
+        for f in fixtures:
+            fixture_id = f["fixture"]["id"]
+            home = f["teams"]["home"]["name"]
+            away = f["teams"]["away"]["name"]
+            goles = get_events(fixture_id)
+            for g in goles:
+                g["partido"] = f"{home} vs {away}"
+            goles_totales.extend(goles)
+
+        if not goles_totales:
+            st.info("No hubo goles en estos partidos.")
+            st.stop()
+
+        df = pd.DataFrame(goles_totales)
+        df["Tardío >=80"] = df["minuto"].apply(lambda m: m >= 80)
+        df["Tardío >=90"] = df["minuto"].apply(lambda m: m >= 90)
+
+        st.subheader("📋 Lista de goles")
+        st.dataframe(df, use_container_width=True)
+
+        st.subheader("📊 Resumen")
+        colA, colB, colC = st.columns(3)
+        colA.metric("Goles Totales", len(df))
+        colB.metric("Goles >=80'", df["Tardío >=80"].sum())
+        colC.metric("Goles >=90'", df["Tardío >=90"].sum())
+
+st.caption("Fuente: API-Football | Optimizado para móvil 📱")
